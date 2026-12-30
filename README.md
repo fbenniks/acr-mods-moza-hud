@@ -146,6 +146,23 @@ and style the readings like any other Afterburner value: graph, number, colour, 
 <!-- Overlay screenshot: save an in-game screenshot as docs/images/overlay-ingame.png and add:
 ![MozaHud values in the RivaTuner overlay](docs/images/overlay-ingame.png) -->
 
+### Feel the car in your pedals (MOZA PHF)
+
+MOZA's PHF pedal haptics normally need Pit House, and Pit House and MozaHud can't use the base at the same time.
+So MozaHud can drive a PHF that's connected to the base itself, without Pit House, while you're on a stage in AC Rally.
+
+Click **PHF pedals** at the top right (or **PHF pedals…** in the tray menu). Each pedal has the same effects and
+sliders as Pit House's PHF page: engine, traction control, clutch bite point, ABS, wheel slip, gear shift, road
+texture, brake threshold and wheel lockup.
+
+- **Test** plays that effect on that pedal with the sliders as they are now, before you save. Move a slider while it
+  runs and you feel the change at once.
+- The first time, MozaHud takes over your Pit House settings. **Import from Pit House** reads them again later.
+- The pedals go quiet when you pause, leave the stage or close MozaHud.
+- ABS and traction control only work in cars that report them to the game.
+
+![PHF settings for the brake pedal, with a switch, sliders and a Test button for each effect](docs/images/phf-pedals.png)
+
 ### Works with every MOZA base
 
 MozaHud asks the connected base what it is (R3, R5, R9, R12, R16, R21, R25, R27 and their Pro/Ultra versions) and
@@ -185,10 +202,13 @@ Closing the window keeps MozaHud running in the tray; double-click the tray icon
 
 - **Moza Pit House:** Windows lets only one program at a time talk to the base. While MozaHud runs, Pit House can't
   connect — right-click the tray icon → **Release COM port (for Pit House)** when you want to change settings there,
-  and untick it afterwards.
+  and untick it afterwards. If Pit House has the base first, quit it from its own tray icon: closing its window isn't
+  enough, and it may start with Windows.
 - **Is it safe for my base?** MozaHud only *reads* from the base — the same questions Pit House asks when it
-  connects. It never changes a setting on the base or flashes anything.
-- **Other games?** The overlay works in every game. Stage recording and the advice are for AC Rally.
+  connects. It never changes a setting on the base or flashes anything. The one thing it sends is vibration commands
+  for a PHF, if you have one; they end by themselves within about a second if MozaHud stops.
+- **Other games?** The overlay works in every game. Stage recording, the advice and the PHF effects are for AC Rally. For PHF
+  effects in another game, release the COM port and use Pit House.
 - **Bigger base?** For an R9 and up, raise the torque graphs' limit in Afterburner (*Graph limits*) — it starts at 6 Nm.
 - **AIDA64:** MozaHud uses the same channel as AIDA64 to talk to Afterburner, so don't run AIDA64 at the same time.
 - **Your data stays on your PC.** Runs are stored in `%APPDATA%\MozaHud\stages`; nothing is sent anywhere.
@@ -201,7 +221,8 @@ Curious about the protocol, how a finish line is detected, or how the advice is 
 ## Credits
 
 The MOZA serial protocol was reverse-engineered by the [boxflat](https://github.com/Lawstorant/boxflat) project (the
-Linux MOZA control panel); MozaHud builds on that work.
+Linux MOZA control panel); MozaHud builds on that work. The PHF commands were documented by the
+[AZOM](https://github.com/giantorth/AZOM) project, which also documents the lockup and wheel slip cutoffs SimHub uses.
 
 ## Disclaimer
 
@@ -212,7 +233,7 @@ MozaHud is a personal hobby project, made by one sim-rally fan in their spare ti
   Nobody pays me for this, and none of them have reviewed or approved it.
 - It is an **unofficial** tool. Everything it knows about the wheelbase comes from public reverse-engineering work
   and from observing what the base and the game report.
-- It's provided **as is, without any warranty**. It only reads from your base and never changes its settings, but
-  you use it at your own risk.
+- It's provided **as is, without any warranty**. It never changes your base's settings; it reads from the base
+  and, if you have a PHF, sends it vibration commands. You use it at your own risk.
 - All product names, logos and brands mentioned belong to their respective owners and are used only to describe
   what MozaHud works with.

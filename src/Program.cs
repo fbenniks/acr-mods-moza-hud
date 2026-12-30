@@ -112,6 +112,16 @@ namespace MozaHud
                 return 0;
             }
 
+            // Only the PHF settings window, without a connection (for trying it next to a running MozaHud).
+            if (arg == "--phf-settings")
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Settings.Load();
+                using (var dlg = new PhfDialog(new PhfDriver { LinkProblem = "Settings only: not connected" }, null)) dlg.ShowDialog();
+                return 0;
+            }
+
             bool created;
             using (new Mutex(true, "MozaHud_SingleInstance", out created))
             {

@@ -91,4 +91,12 @@ try {
     $d.Close(); $d.Dispose()
 } catch { Write-Host "dialog skipped: $($_.Exception.Message)" }
 
+# 6. PHF settings with your own values, shown as connected
+$phf = [Activator]::CreateInstance((& $T 'PhfDriver'))
+$phf.GetType().GetField('_connected', $bfI).SetValue($phf, $true)
+$d = [Activator]::CreateInstance((& $T 'PhfDialog'), @($phf, $icon))
+$d.StartPosition = 'Manual'; $d.Location = New-Object Drawing.Point(-4000, 100); $d.Show(); Pump 800
+Grab $d 'phf-pedals.png' $null
+$d.Close(); $d.Dispose()
+
 $win.Dispose()

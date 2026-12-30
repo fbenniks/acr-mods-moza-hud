@@ -28,6 +28,8 @@ namespace MozaHud
         readonly SynchronizationContext _ui;
         readonly Thread _worker;
         readonly StageRecorder _recorder = new StageRecorder();
+        readonly PhfDriver _phf = new PhfDriver();
+        PhfDialog _phfDialog;
         readonly Icon _appIcon = MakeAppIcon();
         MainWindow _window;
         volatile string[] _baseLines = new string[0];
@@ -53,7 +55,9 @@ namespace MozaHud
             exit.Click += (s, e) => ExitThread();
 
             var menu = new ContextMenuStrip();
-            menu.Items.AddRange(new ToolStripItem[] { open, new ToolStripSeparator(), _status, _status2, new ToolStripSeparator(),
+            var phf = new ToolStripMenuItem("PHF pedals…");
+            phf.Click += (s, e) => ShowPhf();
+            menu.Items.AddRange(new ToolStripItem[] { open, phf, new ToolStripSeparator(), _status, _status2, new ToolStripSeparator(),
                 _setup, _release, _autostart, _minimized, new ToolStripSeparator(), remove, exit });
             menu.Opening += (s, e) => RefreshMenu();
             _tray.ContextMenuStrip = menu;
@@ -73,10 +77,26 @@ namespace MozaHud
 
         void ShowWindow()
         {
-            if (_window == null || _window.IsDisposed) _window = new MainWindow(_recorder, () => _baseLines, _appIcon);
+            if (_window == null || _window.IsDisposed)
+            {
+                _window = new MainWindow(_recorder, () => _baseLines, _appIcon);
+                _window.ConnectPhf(_phf, ShowPhf);
+            }
             _window.Show();
             if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
             _window.Activate();
+        }
+
+        /// <summary>The PHF settings; not modal, so it can stay open next to the game or the main window.</summary>
+        void ShowPhf()
+        {
+            if (_phfDialog == null || _phfDialog.IsDisposed)
+            {
+                _phfDialog = new PhfDialog(_phf, _appIcon);
+                _phfDialog.Show();
+            }
+            if (_phfDialog.WindowState == FormWindowState.Minimized) _phfDialog.WindowState = FormWindowState.Normal;
+            _phfDialog.Activate();
         }
 
         static Icon MakeAppIcon()
@@ -218,6 +238,7 @@ namespace MozaHud
                 if (group == MozaLink.GroupFirmware) { baseInfo.SetFirmware(payload); return; }
                 if (baseInfo.AddText(group, payload)) { ceiling.Reset(); applyBase(); }
             };
+            Action<byte[]> onPhf = payload => _phf.OnReply(payload, clock.ElapsedMilliseconds);
             var wheel = new WheelAxis();
             long nextRotation = 0;
             bool recorderFailed = false;
@@ -228,7 +249,7 @@ namespace MozaHud
 
                 if (_paused)
                 {
-                    if (link != null) { link.Dispose(); link = null; }
+                    if (link != null) { _phf.Release(link, ms); link.Dispose(); link = null; }
                     linkStatus = "Paused — COM port released for Pit House";
                     Thread.Sleep(50);
                 }
@@ -243,7 +264,7 @@ namespace MozaHud
                         {
                             try
                             {
-                                link = new MozaLink(port) { OnValue = onValue, OnSetting = onSetting, OnFrame = onFrame };
+                                link = new MozaLink(port) { OnValue = onValue, OnSetting = onSetting, OnFrame = onFrame, OnPhf = onPhf };
                                 linkStatus = null; nextTemp = 0; nextIdentity = 0; nextRotation = 0;
                             }
                             catch (UnauthorizedAccessException) { linkStatus = port + " is in use by another program (Moza Pit House?)"; }
@@ -257,6 +278,7 @@ namespace MozaHud
                     try
                     {
                         link.Request(MozaLink.IdTorque);
+                        _phf.Tick(link, ms, _recorder.Driving);
                         if (ms >= nextTemp)
                         {
                             nextTemp = ms + TempEveryMs;
@@ -280,11 +302,13 @@ namespace MozaHud
                     {
                         // unplugged or renumbered: look for the port again
                         link.Dispose(); link = null; port = null;
+                        _phf.LinkLost();
                         linkStatus = "Lost the wheelbase: " + ex.Message;
                         nextTry = ms + 2000;
                     }
                 }
 
+                _phf.LinkProblem = linkStatus;
                 ms = clock.ElapsedMilliseconds;
                 window.Trim(ms);
 
@@ -358,7 +382,7 @@ namespace MozaHud
                     _ui.Post(_ => Show(tShow, st, line1, line2), null);
                 }
             }
-            if (link != null) link.Dispose();
+            if (link != null) { _phf.Release(link, clock.ElapsedMilliseconds); link.Dispose(); }
             if (feed != null) feed.Dispose();
         }
 
@@ -429,6 +453,7 @@ namespace MozaHud
         {
             _stop = true;
             _worker.Join(3000);
+            if (_phfDialog != null && !_phfDialog.IsDisposed) _phfDialog.Dispose();
             if (_window != null && !_window.IsDisposed) _window.Dispose();
             _tray.Visible = false;
             _tray.Dispose();

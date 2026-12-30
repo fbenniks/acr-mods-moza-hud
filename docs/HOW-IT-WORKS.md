@@ -23,7 +23,8 @@ database embedded in Pit House's `bin\FirmwareManager.exe`.
 | Hardware version | group 8, payload = sector | text, e.g. `RS21-D05-HW BM-CU-V10` |
 | Firmware | group 4 | 4 bytes |
 
-All of these are read-only queries, the same ones Pit House sends when it connects. MozaHud never writes to the base.
+All of these are read-only queries, the same ones Pit House sends when it connects. MozaHud never changes anything on
+the base; the only commands it sends are vibrations for a [PHF](#phf-pedal-haptics).
 (The generic groups 1, 10 and 17–25 are device control, EEPROM, activation and bootloader commands: never sent.)
 
 The torque value was found in Pit House's database and confirmed by logging while driving (`tools/torque-log.ps1`):
@@ -60,7 +61,10 @@ lap and `iCurrentTime` fields at 0. What MozaHud uses:
 - **On a stage** while the track name (static block) is filled; the menu clears it.
 - **Finish**: the text stage clock (graphics `currentTime`, e.g. `02:58.143`) stops while the car still moves and the
   physics keeps ticking; points after that are dropped. Fallback: the graphics block stops updating (results screen).
-- **Restart**: the stage clock jumps back. **Pause**: the physics block stops updating.
+- **Restart**: the stage clock jumps back.
+- **Pause**: the pause menu looks exactly like the results screen (graphics block and clock stand still, speed 0, physics
+  keeps ticking). So the run is saved at that moment as if finished; if the stage clock then runs on, it was a pause and
+  the same run continues, without the time in the menu, and is saved again in the same file.
 - Speed and steering from the physics block.
 - Stage name, car and FFB gain from AC Rally StageSwitch's log (`Applied FFB gain 150 for Monte-Carlo · Sisteron ·
   Hyundai i20N Rally2`, and the ids from `Stage loaded: … -> MonteCarlo/Sisteron`), otherwise from the game's save file.
@@ -125,6 +129,42 @@ line): `HELLO`, `GET rally stage car`, and `SETGAIN scope rally stage car gain` 
 or `rally`. StageSwitch changes its own settings through its own code, saves them and applies them at once when you're
 on that stage.
 
+## PHF pedal haptics
+
+A PHF connected to the base is reached through the base's own serial port, which only one program can open: that's why
+Pit House and MozaHud can't both run. The protocol was documented by [AZOM](https://github.com/giantorth/AZOM)
+(`docs/protocol/devices/pedal-haptics.md`); MozaHud has its own implementation (`PhfDriver.cs`, `PhfEffects.cs`).
+
+`7E 0C 4D 1F 1E 01 sub pedal effect on duration(2) frequency(2) strength(2) checksum`, big-endian; a `7E` inside a frame
+is sent twice. Device `1F` means "extended", with the real address `1E` as the first payload byte. Sub 1 = set, 2 = query;
+pedal 1 = throttle, 2 = brake, 3 = clutch; duration in ms, frequency 10–100 Hz, strength 0–65535. Replies: group `CD`,
+device `F1`. The PHF makes the vibration itself; it only has to hear which effect, how fast and how strong.
+
+| Effect | Plays when |
+|---|---|
+| 4 Engine | RPM in or above the set range: 10 Hz at its start up to the set frequency at its end. Half intensity off the throttle, full at full throttle |
+| 0 Traction control, 1 ABS | The game reports them (`tc`, `abs`) |
+| 5 Clutch bite | The pedal is near the trigger point; smoothness widens and fades the zone. Passing it in one go is a 60 ms kick |
+| 7 Wheel slip | Over 10 % throttle and under 144 km/h, a wheel turns 33 % faster than the car moves (off again under 31.5 %) and at least 2 m/s faster |
+| 6 Gear shift | A 100 ms kick at each new gear; neutral in between doesn't count |
+| 8 Road texture | Over 3 km/h. The frequency field is the front suspension's position (0–100, 50 = its slow average) |
+| 3 Brake threshold | The brake is at or over the trigger |
+| 2 Lockup | Over 20 % brake, a wheel turns 45.5 % slower than the car moves (off again under 42.8 %) |
+
+- The lockup and wheel slip cutoffs are the ones SimHub uses (lockup: its values for AC Rally), as documented by AZOM
+  (`docs/protocol/devices/mbooster.md`). Pit House's own cutoffs aren't in its data files; those do show that it treats
+  both as plain on/off, so MozaHud plays them at the set intensity too.
+- Wheels in the air (under 200 N) don't count. The rolling circumference starts at SimHub's 2.05 m for AC Rally and is
+  refined while the wheels roll freely (measured on the i20N Rally2: 0.323–0.325 m radius, 2.03–2.04 m around).
+- MozaHud asks every 5 s whether a PHF is there, and only sends effects to one that answers. At most 6 commands go out
+  between two torque readings (about 30 per second), so the recording keeps its rate.
+- Effects stop on pause and on the results screen (the graphics or physics block stands still for about 0.3 s), off a
+  stage and on exit. If MozaHud is killed, they
+  end by themselves: after 0.25 s, or about 1 s for engine and road texture.
+- Settings are in `settings.ini` as `phf.<name>`, with Pit House's own names. They are imported from the newest file in
+  `Documents\MOZA Pit House\LocalParameters\Vibration Module` the first time.
+- After each drive the log says how many commands were sent and how often the car reported ABS and TC.
+
 ## MSI Afterburner / RivaTuner
 
 MozaHud hands its values to Afterburner through the shared memory block of Afterburner's AIDA64 plugin
@@ -147,6 +187,7 @@ values, so setup now removes that registration.
 
 - Log: `%APPDATA%\MozaHud\log.txt`. Settings: `%APPDATA%\MozaHud\settings.ini`.
 - `MozaHud.exe --probe` (with the tray app closed) reads the base once and prints identity, values and setup state.
+- `MozaHud.exe --phf-settings` opens only the PHF settings, without connecting to the base.
 - `tools\torque-log.ps1 -Seconds 120` logs the raw torque candidates to CSV.
 - `tools\make-screenshots.ps1 -Exe <MozaHud.exe> -Out docs\images` renders the README screenshots from your own runs.
 - Flags and car logos are drawn in code, copied from StageSwitch (`RallyStyle.cs`, `BrandMark.cs`).

@@ -27,6 +27,38 @@ namespace MozaHud
         }
     }
 
+    /// <summary>The car, from the physics block (for the PHF effects). Wheels: front left, front right, rear left, rear right.</summary>
+    public sealed class CarPhysics
+    {
+        public const int Bytes = 368;
+        public int Packet, Gear, Rpm;        // gear 0 = reverse, 1 = neutral, 2 = first
+        public float Gas, Brake, SpeedKmh;   // pedals 0-1
+        public float Clutch;                 // 1 = engaged (pedal up), 0 = pedal down
+        public float Tc, Abs;                // over 0 while they work
+        public readonly float[] WheelSlip = new float[4], WheelLoad = new float[4], WheelSpin = new float[4], Suspension = new float[4];
+
+        /// <summary>Offsets as in ACC's SPageFilePhysics; checked against AC Rally's raw telemetry in the log (2026-11).</summary>
+        public static CarPhysics Parse(byte[] b)
+        {
+            var c = new CarPhysics
+            {
+                Packet = BitConverter.ToInt32(b, 0), Gas = F(b, 4), Brake = F(b, 8), Gear = BitConverter.ToInt32(b, 16), Rpm = BitConverter.ToInt32(b, 20),
+                SpeedKmh = F(b, 28), Tc = F(b, 204), Abs = F(b, 252), Clutch = F(b, 364),
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                c.WheelSlip[i] = F(b, 56 + 4 * i);
+                c.WheelLoad[i] = F(b, 72 + 4 * i);
+                c.WheelSpin[i] = F(b, 104 + 4 * i);   // rad/s
+                c.Suspension[i] = F(b, 184 + 4 * i);  // m
+            }
+            return c;
+        }
+
+        // the game leaves some fields unfilled for a moment while loading
+        static float F(byte[] b, int at) { float v = BitConverter.ToSingle(b, at); return float.IsNaN(v) || float.IsInfinity(v) ? 0 : v; }
+    }
+
     /// <summary>
     /// AC Rally's shared memory, which uses the ACC layout (Local\acpmf_physics / _graphics / _static).
     /// Offsets as in ACC's SPageFilePhysics / SPageFileGraphic / SPageFileStatic.
@@ -81,6 +113,19 @@ namespace MozaHud
             }
             catch { }
             return s;
+        }
+
+        /// <summary>The car's physics, or null when the game isn't there.</summary>
+        public static CarPhysics ReadCar()
+        {
+            try
+            {
+                var b = new byte[CarPhysics.Bytes];
+                using (var m = MemoryMappedFile.OpenExisting("Local\\acpmf_physics", MemoryMappedFileRights.Read))
+                using (var a = m.CreateViewAccessor(0, b.Length, MemoryMappedFileAccess.Read)) a.ReadArray(0, b, 0, b.Length);
+                return CarPhysics.Parse(b);
+            }
+            catch { return null; }
         }
 
         /// <summary>

@@ -25,7 +25,9 @@ namespace MozaHud
         readonly Timer _timer = new Timer { Interval = 1000 };
         readonly object _liveItem = new object();
         readonly CheckBox _withWindows = new CheckBox(), _startMinimized = new CheckBox();
-        readonly Button _ruleButton = new Button();
+        readonly Button _ruleButton = new Button(), _phfButton = new Button { Visible = false };
+        PhfDriver _phf;
+        Action _placeHeader;
         bool _syncing;
         StageRun _shown;
         DateTime _nextLiveAnalysis;
@@ -55,10 +57,14 @@ namespace MozaHud
             _base.SetBounds(140, 31, 900, 18); _base.ForeColor = Theme.Muted; _base.Font = SmallFont;
             _status.Anchor = _base.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
             // clipping rule and target, top right (opens the clipping settings)
-            _ruleButton.FlatStyle = FlatStyle.Flat; _ruleButton.BackColor = Theme.PanelAlt; _ruleButton.ForeColor = Theme.Text;
-            _ruleButton.Font = SmallFont; _ruleButton.Cursor = Cursors.Hand; _ruleButton.Height = 40; _ruleButton.Padding = new Padding(6, 0, 6, 0);
-            _ruleButton.TextAlign = ContentAlignment.MiddleLeft;
-            _ruleButton.FlatAppearance.BorderColor = Theme.Border;
+            foreach (var b in new[] { _ruleButton, _phfButton })
+            {
+                b.FlatStyle = FlatStyle.Flat; b.BackColor = Theme.PanelAlt; b.ForeColor = Theme.Text;
+                b.Font = SmallFont; b.Cursor = Cursors.Hand; b.Height = 40; b.Padding = new Padding(6, 0, 6, 0);
+                b.TextAlign = ContentAlignment.MiddleLeft;
+                b.FlatAppearance.BorderColor = Theme.Border;
+            }
+            _phfButton.Width = 118;
             _ruleButton.Click += (s, e) => { using (var dlg = new ClipSettingsDialog(Icon)) dlg.ShowDialog(this); };
             UpdateRuleButton();
             var tip = new ToolTip();
@@ -77,17 +83,18 @@ namespace MozaHud
             _startMinimized.CheckedChanged += (s, e) => { if (!_syncing) Startup.SetMinimized(_startMinimized.Checked); };
             Startup.Changed += OnStartupChanged;
             Activated += (s, e) => SyncStartup();
-            Action placeAllow = () =>
+            _placeHeader = () =>
             {
                 _ruleButton.Location = new Point(header.Width - 16 - _ruleButton.Width, 9);
-                int cbLeft = _ruleButton.Left - 24 - Math.Max(_withWindows.Width, _startMinimized.Width);
+                _phfButton.Location = new Point(_ruleButton.Left - 10 - _phfButton.Width, 9);
+                int cbLeft = (_phf != null && _phf.EverSeen ? _phfButton : _ruleButton).Left - 24 - Math.Max(_withWindows.Width, _startMinimized.Width);
                 _withWindows.Location = new Point(cbLeft, 8);
                 _startMinimized.Location = new Point(cbLeft, 30);
                 _status.Width = _base.Width = Math.Max(100, cbLeft - 150);
             };
-            header.Controls.AddRange(new Control[] { logo, _status, _base, _withWindows, _startMinimized, _ruleButton });
-            header.Resize += (s, e) => placeAllow();
-            Load += (s, e) => placeAllow();
+            header.Controls.AddRange(new Control[] { logo, _status, _base, _withWindows, _startMinimized, _phfButton, _ruleButton });
+            header.Resize += (s, e) => _placeHeader();
+            Load += (s, e) => _placeHeader();
             _status.Anchor = _base.Anchor = AnchorStyles.Left | AnchorStyles.Top;
             Settings.Changed += OnSettingsChanged;
 
@@ -317,8 +324,26 @@ namespace MozaHud
                 var size = g.MeasureString(_ruleButton.Text, _ruleButton.Font);
                 _ruleButton.Width = (int)size.Width + 24;
             }
-            var h = _ruleButton.Parent;
-            if (h != null) _ruleButton.Location = new Point(h.Width - 16 - _ruleButton.Width, 9);
+            if (_placeHeader != null) _placeHeader();
+        }
+
+        /// <summary>Shows the PHF button in the header once a PHF was found on this PC.</summary>
+        public void ConnectPhf(PhfDriver phf, Action open)
+        {
+            _phf = phf;
+            _phfButton.Click += (s, e) => open();
+            new ToolTip().SetToolTip(_phfButton, "Pedal vibration: effects per pedal, with a test for each.");
+            UpdatePhfButton();
+        }
+
+        void UpdatePhfButton()
+        {
+            if (_phf == null || !_phf.EverSeen) return;
+            string text = "PHF pedals\n" + (!_phf.Connected ? "Not connected" : _phf.On ? "On" : "Off");
+            if (_phfButton.Text != text) _phfButton.Text = text;
+            if (_phfButton.Visible) return;
+            _phfButton.Visible = true;
+            _placeHeader();
         }
 
         void OnStartupChanged()
@@ -438,6 +463,7 @@ namespace MozaHud
         {
             var lines = _baseStatus();
             _status.Text = _recorder.Status ?? "";
+            UpdatePhfButton();
             bool ss = StageSwitchLink.IsRunning();
             if (ss != _stageSwitchRunning) { _stageSwitchRunning = ss; UpdateApplyButton(); }
             _base.Text = lines == null ? "" : string.Join("     ", lines.Where(l => !string.IsNullOrEmpty(l)));

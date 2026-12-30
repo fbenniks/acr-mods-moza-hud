@@ -48,6 +48,15 @@ namespace MozaHud
         }
 
         public void Invalidate() { _analysis = null; }
+
+        /// <summary>The same run (and file) with its own list of points.</summary>
+        public StageRun Copy()
+        {
+            var r = (StageRun)MemberwiseClone();
+            r.Points = new List<StagePoint>(Points);
+            r.Invalidate();
+            return r;
+        }
     }
 
     public enum Verdict { NotEnoughData, Lower, SlightlyLower, Good, Raise }

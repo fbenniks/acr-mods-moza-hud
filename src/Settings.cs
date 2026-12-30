@@ -132,11 +132,13 @@ namespace MozaHud
             return double.TryParse(s, NumberStyles.Float, Inv, out value);
         }
 
-        public static void Set(string key, double value)
+        public static void Set(string key, double value) { SetMany(new[] { new KeyValuePair<string, double>(key, value) }); }
+
+        public static void SetMany(IEnumerable<KeyValuePair<string, double>> values)
         {
             lock (Gate)
             {
-                Values[key] = value.ToString("0.0##", Inv);
+                foreach (var v in values) Values[v.Key] = v.Value.ToString("0.0##", Inv);
                 try
                 {
                     Directory.CreateDirectory(Log.Dir);

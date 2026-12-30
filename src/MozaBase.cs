@@ -26,7 +26,7 @@ namespace MozaHud
     ///   4 MCU temp, 5 MOSFET temp, 6 motor temp  (1/100 °C)
     ///   7 MotTorque: live force-feedback torque, 500 = no force, 1 step = 0.1 Nm (R5: clips at 445 / 554 = ±5.5 Nm)
     /// </summary>
-    public sealed class MozaLink : IDisposable
+    public sealed class MozaLink : IPhfPort, IDisposable
     {
         const byte Start = 0x7E, Magic = 13, ReadGroup = 43, BaseId = 19;
         public const byte IdMcu = 4, IdMosfet = 5, IdMotor = 6, IdTorque = 7;
@@ -128,6 +128,36 @@ namespace MozaHud
             _sp.Write(b, 0, b.Length);
         }
 
+        // PHF pedal haptics, connected through the base. It isn't on the base's own bus: device 1F means "extended", the
+        // real address 1E is the first payload byte. (Protocol: AZOM, docs/protocol/devices/pedal-haptics.md.)
+        const byte PhfGroup = 0x4D, PhfExtended = 0x1F, PhfId = 0x1E;
+
+        /// <summary>
+        /// A PHF command: sub 1 = set, 2 = query; pedal 1 throttle, 2 brake, 3 clutch; channel 0-8 (PhfEffect); duration in ms,
+        /// frequency in Hz (road texture: position 0-100), strength 0-65535.
+        /// </summary>
+        public static byte[] PhfFrame(byte sub, byte pedal, byte channel, bool on, int durationMs, int freq, int strength)
+        {
+            var b = new byte[] { Start, 12, PhfGroup, PhfExtended, PhfId, 1, sub, pedal, channel, (byte)(on ? 1 : 0),
+                (byte)(durationMs >> 8), (byte)durationMs, (byte)(freq >> 8), (byte)freq, (byte)(strength >> 8), (byte)strength, 0 };
+            int sum = Magic;
+            for (int i = 0; i < b.Length - 1; i++) sum += b[i];
+            b[b.Length - 1] = (byte)(sum % 256);
+            // a 7E inside the frame is sent twice, like the base does
+            var o = new List<byte>(b.Length + 2) { Start };
+            for (int i = 1; i < b.Length; i++) { o.Add(b[i]); if (b[i] == Start) o.Add(Start); }
+            return o.ToArray();
+        }
+
+        public void SendPhf(byte sub, byte pedal, byte channel, bool on, int durationMs, int freq, int strength)
+        {
+            var f = PhfFrame(sub, pedal, channel, on, durationMs, freq, strength);
+            _sp.Write(f, 0, f.Length);
+        }
+
+        /// <summary>Called for each reply from the PHF: 01, sub, pedal, channel, on, duration, frequency, strength.</summary>
+        public Action<byte[]> OnPhf;
+
         /// <summary>Called for other replies from the base: group (without the reply bit) and payload.</summary>
         public Action<byte, byte[]> OnFrame;
 
@@ -218,6 +248,13 @@ namespace MozaHud
         {
             byte len = f[0], group = f[1];
             bool fromBase = f[2] == 0x31;
+            if (group == (PhfGroup | 0x80) && f[2] == 0xF1 && len > 1 && f[3] == PhfId)
+            {
+                var reply = new byte[len - 1];
+                Array.Copy(f, 4, reply, 0, reply.Length);
+                if (OnPhf != null) OnPhf(reply);
+                return;
+            }
             if (!fromBase) return;
             if (len == 3 && (group == (ReadGroup | 0x80) || group == (SettingsGroup | 0x80)))
             {

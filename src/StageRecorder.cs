@@ -7,10 +7,11 @@ namespace MozaHud
     /// <summary>
     /// Records a stage run from AC Rally's telemetry plus the base's values, one point per 100 ms.
     ///
-    /// A run starts when the game goes live (status 2) on a track and ends when it goes back to the menu, the track
-    /// changes, the stage is restarted (the stage clock jumps back) or the stage is finished (completed laps goes up;
-    /// recorded 5 s further so the finish is in). Paused/replay time isn't recorded. Transitions and a snapshot every
-    /// 10 s are logged so the telemetry's behaviour can be checked against real drives.
+    /// A run starts when a stage is loaded and ends when the game goes back to the menu, the track changes, the stage is
+    /// restarted (the stage clock jumps back) or the stage is finished. AC Rally's pause menu looks the same as its
+    /// results screen, so a run is saved at both; when the stage clock runs on afterwards it was a pause, and the same
+    /// run is continued and saved again. Paused time isn't recorded. Transitions and a snapshot every 5 s are logged so
+    /// the telemetry's behaviour can be checked against real drives.
     ///
     /// Runs on the polling thread; the UI reads Live/LastSaved under the lock.
     /// </summary>
@@ -30,6 +31,9 @@ namespace MozaHud
         int _prevStatus = -1, _lastPhysicsPacket = int.MinValue, _lastGfxPacket = int.MinValue, _gfxFrozenPhysics;
         DateTime _physicsStillSince, _nextRawLog, _gfxStillSince, _clockChangedAt;
         int _clockValue = -1, _clockPhysics;
+        StageRun _ended;                            // finished, or only paused: continued when the stage clock runs on
+        TimeSpan _menuTime;                         // in the pause menu: not part of the run's length
+        int _clockSteps;                            // ticks in a row in which the stage clock went forward
 
         /// <summary>Called on the polling thread when a run was saved (or discarded: null).</summary>
         public Action<StageRun> Saved;
@@ -43,6 +47,9 @@ namespace MozaHud
 
         public string Status { get; private set; }
 
+        /// <summary>On a stage and not in the pause menu or on the results screen.</summary>
+        public bool Driving { get; private set; }
+
         /// <summary>The connected base's model ("R5"), stored with each run.</summary>
         public volatile string BaseName = "";
 
@@ -55,7 +62,12 @@ namespace MozaHud
                 _nextProcessCheck = now.AddSeconds(2);
                 _gameRunning = GameTelemetry.GameRunning();
             }
-            var g = _gameRunning ? GameTelemetry.Read(false) : new GameSnapshot();
+            Tick(_gameRunning ? GameTelemetry.Read(false) : new GameSnapshot(), now, b, temps, wheel, rotationDeg, maxNm);
+        }
+
+        /// <summary>The same with a given telemetry sample and time.</summary>
+        public void Tick(GameSnapshot g, DateTime now, TorqueWindow.Bucket b, Temperatures temps, double? wheel, int rotationDeg, double maxNm)
+        {
             if (g.Status != _prevStatus && g.Memory)
             {
                 Log.Write("Game status " + _prevStatus + " -> " + g.Status + ": " + g.Describe());
@@ -66,7 +78,7 @@ namespace MozaHud
             bool onStage = g.Memory && g.Track.Length > 0 && g.Status != 1;
             if (onStage != _prevOnStage) { Log.Write((onStage ? "On stage: " : "Off stage: ") + g.Describe()); _prevOnStage = onStage; }
 
-            // Finish line: AC Rally stops updating the graphics block (results screen) while physics keeps ticking.
+            // Results screen or pause menu: AC Rally stops updating the graphics block while physics keeps ticking.
             if (g.GraphicsPacket != _lastGfxPacket || g.PhysicsPacket == _gfxFrozenPhysics)
             {
                 _lastGfxPacket = g.GraphicsPacket;
@@ -74,9 +86,11 @@ namespace MozaHud
                 _gfxFrozenPhysics = g.PhysicsPacket;
             }
             bool gfxFrozen = g.Memory && g.PhysicsPacket != _gfxFrozenPhysics && now - _gfxStillSince > TimeSpan.FromMilliseconds(1500);
+            Driving = onStage && now - _gfxStillSince < TimeSpan.FromMilliseconds(250);
 
             // The stage clock ("02:58.143") stops exactly at the finish line, while the car still rolls on.
             // (In the pause menu the clock stops too, but so does the physics: require the physics to keep ticking.)
+            _clockSteps = g.CurrentTimeMs > _clockValue && _clockValue > 0 ? _clockSteps + 1 : 0;
             if (g.CurrentTimeMs != _clockValue) { _clockValue = g.CurrentTimeMs; _clockChangedAt = now; _clockPhysics = g.PhysicsPacket; }
             bool clockStopped = g.CurrentTimeMs > 0 && g.SpeedKmh > 5 && now - _clockChangedAt > TimeSpan.FromMilliseconds(800)
                                 && g.PhysicsPacket - _clockPhysics > 100;
@@ -102,16 +116,17 @@ namespace MozaHud
             }
 
             // after a finish the stage stays loaded on the results screen: wait for the menu or a restarted stage
-            // (stage clock back near zero, graphics updating again)
-            if (_waitForReset && (!onStage || (!gfxFrozen && g.CurrentTimeMs + 3000 < _lastCurTime))) _waitForReset = false;
+            // (stage clock back near zero, graphics updating again), or continue the run if it was only paused
+            if (_waitForReset && (!onStage || (!gfxFrozen && g.CurrentTimeMs + 3000 < _lastCurTime))) { _waitForReset = false; _ended = null; }
+            if (_waitForReset && _ended != null && !gfxFrozen && _clockSteps >= 3 && g.Track == _ended.Track) Continue(g, now);
 
             if (_run == null)
             {
-                if (onStage && !_waitForReset) Begin(g, rotationDeg, maxNm);
+                if (onStage && !_waitForReset) Begin(g, now, rotationDeg, maxNm);
                 else
                 {
                     if (g.CurrentTimeMs > 0) _lastCurTime = g.CurrentTimeMs;
-                    Status = !_gameRunning ? "Waiting for AC Rally" : _waitForReset ? "Stage finished" : "AC Rally: not on a stage";
+                    Status = !g.Running ? "Waiting for AC Rally" : _waitForReset ? "Stage finished or paused" : "AC Rally: not on a stage";
                     return;
                 }
             }
@@ -158,7 +173,7 @@ namespace MozaHud
             Status = "Recording " + _run.Title + "  " + FormatTime(p.T);
         }
 
-        void Begin(GameSnapshot g, int rotationDeg, double maxNm)
+        void Begin(GameSnapshot g, DateTime now, int rotationDeg, double maxNm)
         {
             var run = new StageRun
             {
@@ -166,16 +181,35 @@ namespace MozaHud
                 RotationDeg = rotationDeg, MaxNm = maxNm, PointsLoaded = true, Base = BaseName ?? "",
             };
             lock (_gate) _run = run;
-            _runStartUtc = DateTime.UtcNow;
+            _runStartUtc = now;
             _startLaps = g.CompletedLaps;
+            _menuTime = TimeSpan.Zero;
             _lastCurTime = 0;
             _finishedAt = null;
             _resolved = false;
-            _nextSnapshotLog = DateTime.UtcNow;
-            _nextRawLog = DateTime.UtcNow;
+            _nextSnapshotLog = now;
+            _nextRawLog = now;
             _physicsTicks = false;
             _lastPhysicsPacket = int.MinValue;
             Log.Write("Stage run started: " + g.Describe() + " rotation " + rotationDeg + "°");
+        }
+
+        /// <summary>It was a pause, not the finish: go on with the same run, without the time in the menu.</summary>
+        void Continue(GameSnapshot g, DateTime now)
+        {
+            // a copy: the window may be drawing the saved one
+            var run = _ended.Copy();
+            _menuTime += DateTime.Now - _menuTime - run.End;
+            _ended = null;
+            _waitForReset = false;
+            _runStartUtc = now.AddSeconds(run.Points.Count == 0 ? 0 : -(run.Points[run.Points.Count - 1].T + 0.1));
+            _startLaps = g.CompletedLaps;
+            _finishedAt = null;
+            _physicsTicks = false;
+            _lastPhysicsPacket = int.MinValue;
+            run.EndReason = run.StageTime = "";
+            lock (_gate) _run = run;
+            Log.Write("Stage run continued after a pause: " + g.Describe() + ", " + run.Points.Count + " points so far");
         }
 
         void Resolve()
@@ -198,9 +232,10 @@ namespace MozaHud
             StageRun run;
             lock (_gate) { run = _run; _run = null; }
             if (!_resolved) { _run = run; Resolve(); _run = null; }
-            run.End = DateTime.Now;
+            run.End = DateTime.Now - _menuTime;
             run.EndReason = _finishedAt.HasValue ? "finished" : reason;
             _waitForReset = _finishedAt.HasValue && g.Track.Length > 0;
+            _ended = _waitForReset ? run : null;
             Log.Write("Stage run ended (" + run.EndReason + "): " + g.Describe() + ", " + run.Points.Count + " points");
 
             // drop the wait at the start line, keep 3 s before the car first moves
